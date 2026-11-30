@@ -12,7 +12,7 @@ namespace AntigravityTraySetup
     static class Program
     {
         public static readonly string APP_VERSION = Assembly.GetExecutingAssembly().GetName().Version != null ? 
-            string.Format("{0}.{1}.{2}", Assembly.GetExecutingAssembly().GetName().Version.Major, Assembly.GetExecutingAssembly().GetName().Version.Minor, Assembly.GetExecutingAssembly().GetName().Version.Build) : "1.1.13";
+            string.Format("{0}.{1}.{2}", Assembly.GetExecutingAssembly().GetName().Version.Major, Assembly.GetExecutingAssembly().GetName().Version.Minor, Assembly.GetExecutingAssembly().GetName().Version.Build) : "1.1.16";
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool SetProcessDpiAwarenessContext(IntPtr dpiContext);
@@ -295,10 +295,10 @@ namespace AntigravityTraySetup
             this.Controls.Add(btnBrowseInstall);
             curY += 42;
 
-            // 2. Client-specified Unlocker exe path (empty by default)
+            // 2. Client-specified Unlocker exe path (auto-detected if available)
             Label lblUnlocker = new Label
             {
-                Text = "2. Укажите файл Antigravity Unlocker (exe от разработчика):",
+                Text = "2. Укажите файл Antigravity Unlocker / AI Unlocker (ag_unlocker.exe):",
                 Font = new Font("Segoe UI", 9F, FontStyle.Bold),
                 Location = new Point(20, curY),
                 AutoSize = true
@@ -306,9 +306,11 @@ namespace AntigravityTraySetup
             this.Controls.Add(lblUnlocker);
             curY += 24;
 
+            string detectedUnlocker = AutoDetectUnlockerPath();
+
             txtUnlockerPath = new TextBox
             {
-                Text = "", // Empty by default
+                Text = detectedUnlocker ?? "",
                 Location = new Point(20, curY),
                 Width = 410,
                 Font = new Font("Segoe UI", 9F)
@@ -649,6 +651,104 @@ namespace AntigravityTraySetup
                 shortcut.Save();
             }
             catch { }
+        }
+
+        private static string AutoDetectUnlockerPath()
+        {
+            // 1. Check existing saved path in registry
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\AntigravityTray"))
+                {
+                    if (key != null)
+                    {
+                        string path = key.GetValue("UnlockerPath") as string;
+                        if (!string.IsNullOrEmpty(path) && File.Exists(path)) return path;
+                    }
+                }
+            }
+            catch { }
+
+            // 2. Check known installed paths of new "AI Unlocker"
+            string[] knownPaths = new string[]
+            {
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\AI Unlocker\ag_unlocker.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"AI Unlocker\ag_unlocker.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), @"AI Unlocker\ag_unlocker.exe"),
+            };
+
+            foreach (string kp in knownPaths)
+            {
+                if (File.Exists(kp)) return kp;
+            }
+
+            // 3. Check Windows Uninstall registry keys (HKCU)
+            try
+            {
+                using (RegistryKey uk = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\AI.Unlocker_is1"))
+                {
+                    if (uk != null)
+                    {
+                        string loc = uk.GetValue("InstallLocation") as string;
+                        if (!string.IsNullOrEmpty(loc))
+                        {
+                            string candidate = Path.Combine(loc, "ag_unlocker.exe");
+                            if (File.Exists(candidate)) return candidate;
+                        }
+
+                        string icon = uk.GetValue("DisplayIcon") as string;
+                        if (!string.IsNullOrEmpty(icon) && File.Exists(icon)) return icon;
+                    }
+                }
+            }
+            catch { }
+
+            // 4. Check running processes
+            try
+            {
+                Process[] procs = Process.GetProcesses();
+                foreach (Process p in procs)
+                {
+                    try
+                    {
+                        string name = p.ProcessName.ToLowerInvariant();
+                        if (name == "ag_unlocker" || name == "ai_unlocker")
+                        {
+                            string fn = p.MainModule.FileName;
+                            if (!string.IsNullOrEmpty(fn) && File.Exists(fn)) return fn;
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+
+            // 5. Scan common directories
+            string[] scanDirs = new string[] {
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads"),
+                Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                @"C:\VPN_AG\AG",
+                @"C:\VPN_AG"
+            };
+
+            foreach (string dir in scanDirs)
+            {
+                if (!Directory.Exists(dir)) continue;
+                try
+                {
+                    string[] files = Directory.GetFiles(dir, "AG_*.exe");
+                    if (files.Length > 0)
+                    {
+                        Array.Sort(files);
+                        return files[files.Length - 1];
+                    }
+                    files = Directory.GetFiles(dir, "*unlocker*.exe");
+                    if (files.Length > 0) return files[0];
+                }
+                catch { }
+            }
+
+            return "";
         }
     }
 }

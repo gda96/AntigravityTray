@@ -220,6 +220,7 @@ namespace AntigravityTray
         private bool _autoHideOnStartup = false;
         private IntPtr _targetHwnd = IntPtr.Zero;
         private int _targetPid = 0;
+        private string _trackedTitle = null;
         private string _configuredUnlockerPath = null;
         private bool _closeToTrayEnabled = true;
 
@@ -230,7 +231,7 @@ namespace AntigravityTray
         private IntPtr _keyboardHookHandle = IntPtr.Zero;
 
         // Constants
-        public const string APP_VERSION = "1.1.15";
+        public const string APP_VERSION = "1.1.16";
         public const string GITHUB_REPO = "gda96/AntigravityTray";
         private readonly SynchronizationContext _syncContext;
         private UpdateInfo _pendingUpdateInfo = null;
@@ -619,18 +620,22 @@ namespace AntigravityTray
                     }
                 }
 
+                string appDisplayName = (!string.IsNullOrEmpty(_trackedTitle) && _trackedTitle.StartsWith("AI Unlocker", StringComparison.OrdinalIgnoreCase))
+                    ? "AI Unlocker"
+                    : "Antigravity Unlocker";
+
                 bool isVis = IsWindowVisible(hwnd);
                 if (isVis)
                 {
-                    _itemStatus.Text = "Статус: Окно активно на экране";
+                    _itemStatus.Text = string.Format("Статус: {0} активен на экране", appDisplayName);
                     _itemToggle.Text = "Скрыть в трей";
-                    UpdateTrayText("Antigravity Unlocker (Активен на экране)");
+                    UpdateTrayText(string.Format("{0} (Активен на экране)", appDisplayName));
                 }
                 else
                 {
-                    _itemStatus.Text = "Статус: Работает в трее (в фоне)";
+                    _itemStatus.Text = string.Format("Статус: {0} работает в фоне (трей)", appDisplayName);
                     _itemToggle.Text = "Развернуть окно";
-                    UpdateTrayText("Antigravity Unlocker (Работает в фоне)");
+                    UpdateTrayText(string.Format("{0} (Работает в фоне)", appDisplayName));
                 }
 
                 _itemLaunch.Enabled = false;
@@ -640,6 +645,7 @@ namespace AntigravityTray
             {
                 _targetHwnd = IntPtr.Zero;
                 _targetPid = 0;
+                _trackedTitle = null;
                 _itemStatus.Text = "Статус: Unlocker не запущен";
                 _itemToggle.Text = "Развернуть / Запустить";
                 _itemLaunch.Enabled = true;
@@ -661,7 +667,7 @@ namespace AntigravityTray
 
         public void ToggleVisibility()
         {
-            IntPtr hwnd = FindUnlockerWindow();
+            IntPtr hwnd = (_targetHwnd != IntPtr.Zero && IsWindow(_targetHwnd)) ? _targetHwnd : FindUnlockerWindow();
             if (hwnd == IntPtr.Zero)
             {
                 _targetHwnd = IntPtr.Zero;
@@ -670,6 +676,7 @@ namespace AntigravityTray
                 return;
             }
 
+            _targetHwnd = hwnd;
             if (IsWindowVisible(hwnd) && !IsIconic(hwnd))
             {
                 ShowWindow(hwnd, SW_HIDE);
@@ -1026,6 +1033,29 @@ namespace AntigravityTray
             Application.Exit();
         }
 
+        private IntPtr FindWindowForProcess(int targetPid)
+        {
+            IntPtr found = IntPtr.Zero;
+            EnumWindows(delegate (IntPtr hWnd, IntPtr lParam)
+            {
+                uint pid;
+                GetWindowThreadProcessId(hWnd, out pid);
+                if (pid == (uint)targetPid)
+                {
+                    StringBuilder sbClass = new StringBuilder(64);
+                    GetClassName(hWnd, sbClass, 64);
+                    string cls = sbClass.ToString();
+                    if (cls == "Window Class")
+                    {
+                        found = hWnd;
+                        return false; // Found window, stop enumeration
+                    }
+                }
+                return true;
+            }, IntPtr.Zero);
+            return found;
+        }
+
         private IntPtr FindUnlockerWindow()
         {
             IntPtr foundHwnd = IntPtr.Zero;
@@ -1038,19 +1068,25 @@ namespace AntigravityTray
                 string cls = sbClass.ToString();
                 if (cls != "Window Class") return true;
 
-                // Lightning fast filter 2: Title check (Rust egui starts with "Antigravity Unlocker")
+                // Lightning fast filter 2: Title check (supports "Antigravity Unlocker", "AI Unlocker", "AG Unlocker")
                 StringBuilder sbTitle = new StringBuilder(256);
                 GetWindowText(hWnd, sbTitle, 256);
                 string title = sbTitle.ToString();
-                if (string.IsNullOrEmpty(title) || !title.StartsWith("Antigravity Unlocker", StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
+                if (string.IsNullOrEmpty(title)) return true;
+
+                bool titleMatch = title.StartsWith("Antigravity Unlocker", StringComparison.OrdinalIgnoreCase) ||
+                                  title.StartsWith("AI Unlocker", StringComparison.OrdinalIgnoreCase) ||
+                                  title.StartsWith("AG Unlocker", StringComparison.OrdinalIgnoreCase) ||
+                                  (title.IndexOf("Unlocker", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                                   title.IndexOf("Tray", StringComparison.OrdinalIgnoreCase) < 0 &&
+                                   title.IndexOf("Setup", StringComparison.OrdinalIgnoreCase) < 0);
+
+                if (!titleMatch) return true;
 
                 // Filter 3: Process check (only executed for actual candidates!)
                 uint pid;
                 GetWindowThreadProcessId(hWnd, out pid);
-                if (pid == Process.GetCurrentProcess().Id) return true;
+                if (pid == (uint)Process.GetCurrentProcess().Id) return true;
 
                 Process p = null;
                 try
@@ -1067,7 +1103,7 @@ namespace AntigravityTray
                 string pName = p.ProcessName.ToLowerInvariant();
 
                 // Strict exclusion: never match browsers or proxy service
-                if (pName == "ag_dns" || pName == "browser" || pName == "chrome" || pName == "msedge") return true;
+                if (pName == "ag_dns" || pName == "browser" || pName == "chrome" || pName == "msedge" || pName == "firefox" || pName == "opera") return true;
 
                 // Verify Unlocker process
                 bool isUnlocker = false;
@@ -1083,7 +1119,7 @@ namespace AntigravityTray
                     catch { }
                 }
 
-                if (!isUnlocker && (pName.StartsWith("ag_") || pName == "ag_unlocker" || pName == "antigravity_unlocker"))
+                if (!isUnlocker && (pName.StartsWith("ag_") || pName.Contains("unlocker") || pName == "ai_unlocker"))
                 {
                     isUnlocker = true;
                 }
@@ -1091,6 +1127,7 @@ namespace AntigravityTray
                 if (isUnlocker)
                 {
                     _targetPid = (int)pid;
+                    _trackedTitle = title;
                     foundHwnd = hWnd;
                     return false; // Found! Stop enumeration immediately.
                 }
@@ -1130,7 +1167,7 @@ namespace AntigravityTray
                     // NEVER kill the background proxy service (ag_dns)!
                     if (pName == "ag_dns") continue;
 
-                    if (pName.StartsWith("ag_") || pName == "ag_unlocker" || pName == "antigravity_unlocker")
+                    if (pName.StartsWith("ag_") || pName == "ag_unlocker" || pName == "antigravity_unlocker" || pName == "ai_unlocker" || pName.Contains("unlocker"))
                     {
                         p.Kill();
                     }
@@ -1157,10 +1194,92 @@ namespace AntigravityTray
             }
             catch { }
 
+            // 1. Check known install locations of new "AI Unlocker"
+            string[] knownPaths = new string[]
+            {
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\AI Unlocker\ag_unlocker.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"AI Unlocker\ag_unlocker.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), @"AI Unlocker\ag_unlocker.exe"),
+            };
+
+            foreach (string kp in knownPaths)
+            {
+                if (File.Exists(kp))
+                {
+                    SaveConfiguredUnlockerPath(kp);
+                    return kp;
+                }
+            }
+
+            // 2. Check Windows Uninstall registry keys (HKCU & HKLM) for AI.Unlocker
+            string[] regRoots = new string[]
+            {
+                @"Software\Microsoft\Windows\CurrentVersion\Uninstall\AI.Unlocker_is1",
+                @"Software\Microsoft\Windows\CurrentVersion\Uninstall\AntigravityUnlocker",
+            };
+
+            foreach (string sub in regRoots)
+            {
+                try
+                {
+                    using (RegistryKey uk = Registry.CurrentUser.OpenSubKey(sub))
+                    {
+                        if (uk != null)
+                        {
+                            string loc = uk.GetValue("InstallLocation") as string;
+                            if (!string.IsNullOrEmpty(loc))
+                            {
+                                string candidate = Path.Combine(loc, "ag_unlocker.exe");
+                                if (File.Exists(candidate))
+                                {
+                                    SaveConfiguredUnlockerPath(candidate);
+                                    return candidate;
+                                }
+                            }
+
+                            string icon = uk.GetValue("DisplayIcon") as string;
+                            if (!string.IsNullOrEmpty(icon) && File.Exists(icon))
+                            {
+                                SaveConfiguredUnlockerPath(icon);
+                                return icon;
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            // 3. Check currently running processes
+            try
+            {
+                Process[] procs = Process.GetProcesses();
+                foreach (Process p in procs)
+                {
+                    try
+                    {
+                        string name = p.ProcessName.ToLowerInvariant();
+                        if (name == "ag_unlocker" || name == "ai_unlocker")
+                        {
+                            string fn = p.MainModule.FileName;
+                            if (!string.IsNullOrEmpty(fn) && File.Exists(fn))
+                            {
+                                SaveConfiguredUnlockerPath(fn);
+                                return fn;
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+
+            // 4. Scan folders for AG_*.exe or *unlocker*.exe
             string[] scanDirs = new string[] {
                 AppDomain.CurrentDomain.BaseDirectory,
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads"),
-                Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments)
+                Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
+                @"C:\VPN_AG\AG",
+                @"C:\VPN_AG"
             };
 
             foreach (string dir in scanDirs)
@@ -1241,6 +1360,60 @@ namespace AntigravityTray
 
         private void LaunchUnlocker()
         {
+            // 1. First check if an Unlocker window already exists or is tracked
+            IntPtr existingHwnd = FindUnlockerWindow();
+            if (existingHwnd != IntPtr.Zero)
+            {
+                _targetHwnd = existingHwnd;
+                ShowWindow(existingHwnd, SW_RESTORE);
+                ShowWindow(existingHwnd, SW_SHOW);
+                SetForegroundWindow(existingHwnd);
+                return;
+            }
+
+            // 2. Check if an Unlocker process is already running: never spawn duplicates
+            Process[] procs = Process.GetProcesses();
+            foreach (Process p in procs)
+            {
+                try
+                {
+                    string pName = p.ProcessName.ToLowerInvariant();
+                    if (pName == "ag_dns") continue;
+
+                    bool match = false;
+                    if (!string.IsNullOrEmpty(_configuredUnlockerPath))
+                    {
+                        try
+                        {
+                            if (string.Equals(p.MainModule.FileName, _configuredUnlockerPath, StringComparison.OrdinalIgnoreCase))
+                                match = true;
+                        }
+                        catch { }
+                    }
+
+                    if (!match && (pName == "ag_unlocker" || pName == "ai_unlocker" || pName.StartsWith("ag_") || pName.Contains("unlocker")))
+                    {
+                        match = true;
+                    }
+
+                    if (match)
+                    {
+                        IntPtr pw = FindWindowForProcess(p.Id);
+                        if (pw != IntPtr.Zero)
+                        {
+                            _targetHwnd = pw;
+                            _targetPid = p.Id;
+                            ShowWindow(pw, SW_RESTORE);
+                            ShowWindow(pw, SW_SHOW);
+                            SetForegroundWindow(pw);
+                            return;
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            // 3. Not running: check or request path and launch
             if (string.IsNullOrEmpty(_configuredUnlockerPath) || !File.Exists(_configuredUnlockerPath))
             {
                 OnSettingsClick(this, EventArgs.Empty);
